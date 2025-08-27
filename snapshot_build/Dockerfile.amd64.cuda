@@ -1,0 +1,119 @@
+FROM pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1
+
+# Minimal runtime libs only (no system ffmpeg; avoids massive mesa/llvm pull)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git libgl1 libglib2.0-0 wget ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# Provide ffmpeg via a small Python package instead of apt's huge dependency tree
+RUN python -m pip install --no-cache-dir imageio-ffmpeg
+
+
+WORKDIR /app
+COPY snapshot/ /snapshot/
+
+COPY snapshot/face_swap_v1.1_vereinfacht.json /app/user/default/workflows/face_swap_v1.1_vereinfacht.json
+
+# Same parsing step as CPU image
+RUN python - <<'PY'
+import re, pathlib
+S=pathlib.Path('/snapshot')
+comfy_sha='main'
+t=(S/'01_comfy_git.txt').read_text(errors='ignore')
+m=re.search(r'\b([0-9a-f]{40})\b',t)
+if m: comfy_sha=m.group(1)
+pathlib.Path('/tmp/COMFY_SHA').write_text(comfy_sha)
+numpy_ver=None
+kv=(S/'03_key_versions.txt').read_text(errors='ignore')
+for line in kv.splitlines():
+    m=re.match(r'numpy==([\w\.\-]+)', line.strip())
+    if m: numpy_ver=m.group(1)
+constraints=[]
+if numpy_ver and numpy_ver.startswith('1.'):
+    constraints=['numpy==1.26.4','opencv-python<4.12','numba<0.60']
+else:
+    constraints=['numpy>=2.0.0','opencv-python>=4.12']
+pathlib.Path('/tmp/constraints.txt').write_text('\n'.join(constraints)+'\n')
+cn=(S/'04_custom_nodes.txt').read_text(errors='ignore')
+nodes=[]; cur=None
+for line in cn.splitlines():
+    if line.startswith('--- ') and line.endswith(' ---'):
+        if cur: nodes.append(cur)
+        cur={'urls':[], 'sha':None}
+    elif 'git@' in line or 'https://' in line:
+        import re as r
+        u=r.search(r'(git@[^ \t]+|https?://[^ \t]+)', line).group(1)
+        cur['urls'].append(u)
+    else:
+        import re as r
+        m=r.match(r'\s*([0-9a-f]{40})\s*$', line)
+        if m and cur and not cur['sha']: cur['sha']=m.group(1)
+if cur: nodes.append(cur)
+def norm(u): return 'https://github.com/'+u.split(':',1)[1] if u.startswith('git@github.com:') else u
+sh=['set -e','mkdir -p custom_nodes','cd custom_nodes']
+for n in nodes:
+    if not n['urls']: continue
+    url=norm(n['urls'][0]); sha=n['sha'] or 'main'
+    repo=url.rstrip('/').split('/')[-1]; repo=repo[:-4] if repo.endswith('.git') else repo
+    sh += [f'git clone {url}', f'cd {repo}', 'git fetch --all', f'git checkout {sha}', 'cd ..']
+pathlib.Path('/tmp/clone_nodes.sh').write_text('\n'.join(sh)+'\n')
+PY
+
+RUN git clone https://github.com/comfyanonymous/ComfyUI . && \
+    git fetch --all && git checkout $(cat /tmp/COMFY_SHA)
+
+# Todo: Consider not installing original requirements.txt
+
+RUN python -m pip install --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt -c /tmp/constraints.txt
+
+# Add your custom torch install here
+RUN pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu129
+
+
+RUN python -m pip install --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt -c /tmp/constraints.txt
+
+RUN bash /tmp/clone_nodes.sh || true
+RUN set -e; \
+    for R in requirements.txt $(find custom_nodes -maxdepth 2 -name requirements.txt); do \
+      echo "Installing $R"; pip install --no-cache-dir -r "$R" -c /tmp/constraints.txt; \
+    done
+
+# If your base image might not have wget/git/git-lfs, ensure they’re present
+# (Debian/Ubuntu base)
+# RUN apt-get update && apt-get install -y --no-install-recommends wget git git-lfs ca-certificates bash && \
+#     git lfs install --system && rm -rf /var/lib/apt/lists/*
+
+# Make fetch.sh executable
+RUN chmod +x /snapshot/fetch.sh
+
+# Create an entrypoint that runs fetch.sh only on the first start
+RUN printf '%s\n' \
+'#!/usr/bin/env bash' \
+'set -euo pipefail' \
+'STAMP="${FETCH_STAMP_FILE:-/var/lib/fetch.once}"' \
+'if [[ "${FORCE_FETCH:-0}" = "1" ]]; then' \
+'  echo "[entrypoint] FORCE_FETCH=1 → running /snapshot/fetch.sh"' \
+'  bash /snapshot/fetch.sh' \
+'  mkdir -p "$(dirname "$STAMP")" && : > "$STAMP"' \
+'elif [[ ! -f "$STAMP" ]]; then' \
+'  echo "[entrypoint] First start → running /snapshot/fetch.sh"' \
+'  bash /snapshot/fetch.sh' \
+'  mkdir -p "$(dirname "$STAMP")" && : > "$STAMP"' \
+'else' \
+'  echo "[entrypoint] Fetch already ran → skipping"' \
+'fi' \
+'echo "[entrypoint] Starting app: $*"' \
+'exec "$@"' \
+> /usr/local/bin/entrypoint-fetch.sh && chmod +x /usr/local/bin/entrypoint-fetch.sh
+
+# Use the wrapper; keep your existing CMD
+ENTRYPOINT ["/usr/local/bin/entrypoint-fetch.sh"]
+
+EXPOSE 8188
+CMD ["python","main.py","--listen","0.0.0.0","--port","8188"]

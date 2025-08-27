@@ -1,0 +1,45 @@
+FROM pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime
+ARG COMFY_SHA=bd2ab73976a4e245db3e057795328c89bfd98a88
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git ffmpeg libgl1 libglib2.0-0 aria2 wget ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+RUN git clone https://github.com/comfyanonymous/ComfyUI . && \
+    git fetch --all && git checkout ${COMFY_SHA}
+
+# constraints derived from your snapshot (lane: numpy-2)
+COPY snapshot/constraints.txt /tmp/constraints.txt
+
+RUN python -m pip install --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt -c /tmp/constraints.txt
+
+# custom nodes (pinned to your snapshot SHAs)
+RUN set -e; mkdir -p custom_nodes && cd custom_nodes && \
+    git clone <ADD-REPO-URL> && \
+cd __pycache__ && git fetch --all && git checkout main && cd .. && \
+    git clone <ADD-REPO-URL> && \
+cd comfyui_essentials && git fetch --all && git checkout main && cd .. && \
+    git clone https://github.com/facebookresearch/sam2--- && \
+cd sam2--- && git fetch --all && git checkout main && cd .. && \
+    git clone https://github.com/Comfy-Org/ComfyUI-Manager.git && \
+cd ComfyUI-Manager && git fetch --all && git checkout 7e46b30fa502275170382fd9bc7c1258db0495ac && cd .. && \
+    git clone <ADD-REPO-URL> && \
+cd rgthree-comfy && git fetch --all && git checkout main && cd .. && \
+    git clone <ADD-REPO-URL> && \
+cd teacache && git fetch --all && git checkout main && cd .. && \
+
+# install per-node requirements with constraints
+RUN set -e; \
+    for R in requirements.txt $(find custom_nodes -maxdepth 2 -name requirements.txt); do \
+      echo "Installing $R"; pip install --no-cache-dir -r "$R" -c /tmp/constraints.txt; \
+    done
+
+EXPOSE 8188
+CMD ["python","main.py","--listen","0.0.0.0","--port","8188"]
+
