@@ -16,7 +16,7 @@ RUN python -m pip install --no-cache-dir imageio-ffmpeg
 WORKDIR /app
 COPY snapshot/ /snapshot/
 
-COPY snapshot/face_swap_v1.1_vereinfacht.json /app/user/default/workflows/face_swap_v1.1_vereinfacht.json
+# COPY snapshot/face_swap_v1.1_vereinfacht.json /app/user/default/workflows/face_swap_v1.1_vereinfacht.json
 
 # Same parsing step as CPU image
 RUN python - <<'PY'
@@ -68,11 +68,11 @@ RUN git clone https://github.com/comfyanonymous/ComfyUI . && \
 
 # Todo: Consider not installing original requirements.txt
 
-RUN python -m pip install --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt -c /tmp/constraints.txt
+# RUN python -m pip install --upgrade pip && \
+#     pip install --no-cache-dir -r requirements.txt -c /tmp/constraints.txt
 
-# Add your custom torch install here
-RUN pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu129
+# # Add your custom torch install here
+# RUN pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu129
 
 
 RUN python -m pip install --upgrade pip && \
